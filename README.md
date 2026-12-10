@@ -2,17 +2,11 @@
 
 <div align="center">
   <img src="media/teaser.png" alt="Fine-grained AU control and temporal editing results">
-
   <br>
-
-  [Paper](https://doi.org/10.1145/3767308.3835650) / [Pretrained Models](#pretrained-weights) / [Inference](#inference)
+  [Paper](https://doi.org/10.1145/3767308.3835650) / [Pretrained Models](#pretrained-models) / [Training](#training) / [Inference](#inference)
 </div>
 
-This repository contains the inference code for
-**EmoZone-Talker**, accepted at ACM Multimedia 2026. EmoZone-Talker combines
-audio with editable facial Action Unit (AU) trajectories to provide local,
-continuous expression control for audio-driven 3D Gaussian talking heads.
-
+This repository provides the EmoZone-Talker training and inference code. The model combines audio with editable facial Action Unit (AU) trajectories to control local expressions in audio-driven 3D Gaussian talking heads.
 
 ![Method overview](media/method.png)
 
@@ -20,118 +14,100 @@ continuous expression control for audio-driven 3D Gaussian talking heads.
 
 [Download the original supplementary MP4 with audio](https://github.com/HMQH/Emozone-Talker/raw/refs/heads/main/media/EmoZone-Talker_Supplementary_Video_20261026_22352127.mp4)
 
-The inference model uses Synergy Zones with Prioritized Attention Bias
-(SZ-PAB) to allocate audio and AU responsibility by facial region, and a
-Channel-Independent Temporal AU Encoder (CIT-AE) to stabilize frame-level AU
-controls. The editable controls are AU1, AU2, AU4, AU6, and AU9. AU45 is used
-for blinking.
+The implementation includes two research components:
+
+- **SZ-PAB** (Synergy Zones with Prioritized Attention Bias) adds learnable region-conditioned audio/AU biases before attention softmax and a regional attention alignment loss.
+- **CIT-AE** (Channel-Independent Temporal AU Encoder) applies independent temporal convolutions to AU1/AU2/AU4/AU6/AU9, extracts center-frame responses, and encodes them with a shared AU encoder.
+
+The editable AU controls are AU1, AU2, AU4, AU6, and AU9. AU45 controls blinking.
 
 ## License
 
-This code is released for non-commercial research and evaluation under
-[LICENSE.md](LICENSE.md). It builds on
-[GaussianTalker](https://github.com/joungbinlee/GaussianTalker) and the
-[3D Gaussian Splatting](https://github.com/graphdeco-inria/gaussian-splatting)
-codebase. The bundled rasterizer retains its original license in
-`submodules/custom-bg-depth-diff-gaussian-rasterization/LICENSE.md`.
+This code is released for non-commercial research and evaluation under [LICENSE.md](LICENSE.md). It builds on [GaussianTalker](https://github.com/joungbinlee/GaussianTalker) and the [3D Gaussian Splatting](https://github.com/graphdeco-inria/gaussian-splatting) codebase. The bundled rasterizer retains its original license in `submodules/custom-bg-depth-diff-gaussian-rasterization/LICENSE.md`.
 
 ## Setup
 
-### 1. Installation
-
-A CUDA-capable NVIDIA GPU and a working CUDA 11.7 toolchain are required. The
-reference environment uses Python 3.8 and PyTorch 1.13.1.
+A CUDA-capable NVIDIA GPU and a working CUDA 11.7 toolchain are required. The reference environment uses Python 3.8 and PyTorch 1.13.1.
 
 ```shell
 conda create -n emozone python=3.8 -y
 conda activate emozone
-
 pip install -r requirements.txt
 pip install -e submodules/custom-bg-depth-diff-gaussian-rasterization
 pip install -e submodules/simple-knn
 ```
 
-Install [FFmpeg](https://ffmpeg.org/) and ensure `ffmpeg` is available on
-`PATH`. The CUDA extensions must be compiled on the target machine; compiled
-binaries are not included.
+Install FFmpeg and ensure `ffmpeg` is available on `PATH`. CUDA extensions must be compiled on the target machine.
 
-### 2. Pretrained weights
+## Data and pretrained models
 
-Save the [pretrained weights ZIP](https://github.com/HMQH/Emozone-Talker/releases/download/weights-v1/emozone-talker-weights-iter10000.zip)
-(182 MiB) in the repository root, then extract it.
+Training and rendering require processed subject data containing camera tracks, Gaussian initialization, images, audio features, AU tracks, and split metadata. Follow the data preparation protocol from [GaussianTalker](https://github.com/joungbinlee/GaussianTalker#data-preparation). Input video is expected at 25 FPS and audio at 16 kHz.
 
-```shell
-unzip emozone-talker-weights-iter10000.zip
-```
+A pretrained weight archive is distributed separately: [download iteration 10,000 models](https://github.com/HMQH/Emozone-Talker/releases/download/weights-v1/emozone-talker-weights-iter10000.zip). Extract it at the repository root to create `weights/<subject>/point_cloud/iteration_10000/`. Model weights are excluded from Git.
 
-The archive contains iteration 10,000 snapshots for 11 subjects. It places
-each snapshot under `weights/<subject>/point_cloud/iteration_10000/`. See the
-[weights guide](weights/README.md) for the subject list and file layout.
-
-### 3. Processed subject data
-
-Rendering also needs the processed subject data used to estimate camera,
-geometry, torso, and background information. At minimum, each subject
-directory should contain:
+A processed subject directory is expected to include the files needed by the selected split and rendering mode, commonly:
 
 ```text
 data/<subject>/
-  gt_imgs/
-  ori_imgs/
-    0.jpg
-    0.lms
-  torso_imgs/
-  au.csv
-  aud_ds.npy
-  aud_train.wav
-  aud_novel.wav
-  bc.jpg
-  fused.ply
-  track_params.pt
-  transforms_train.json
-  transforms_val.json
+  gt_imgs/  ori_imgs/  torso_imgs/
+  au.csv  aud_ds.npy  aud_train.wav  aud_novel.wav
+  bc.jpg  fused.ply  track_params.pt
+  transforms_train.json  transforms_val.json
+  clip_boundaries.json
 ```
 
-Follow the data preparation protocol from
-[GaussianTalker](https://github.com/joungbinlee/GaussianTalker#data-preparation)
-to produce these files. Input video is expected at 25 FPS and audio at 16 kHz.
+For CIT-AE, `clip_boundaries.json` must describe contiguous source-frame ranges covering the AU bank. Train and validation windows are constructed separately and must not cross split or clip boundaries.
+
+## Training
+
+`train.py` is the training entry point. The supplied configurations are:
+
+- `arguments/sz_pab_64_dim_1.py`: SZ-PAB configuration.
+- `arguments/cit_ae_64_dim_1.py`: CIT-AE `main_scalar` configuration, inheriting the SZ-PAB configuration and enabling 8-frame AU windows.
+
+Example full training run:
+
+```shell
+python -u train.py \
+  -s data/<subject> \
+  --model_path output/cit_ae/<subject> \
+  --configs arguments/cit_ae_64_dim_1.py \
+  --port 6026
+```
+
+The CIT-AE configuration currently contains the reference JAANet checkpoint and clip-manifest paths used by the research setup. Update those paths for your machine and verify the clip manifest matches the AU frame indexing before training. The 8-frame window uses four preceding and three following frames, so it requires lookahead and is not zero-latency causal inference.
+
+To run a baseline without CIT-AE, use the corresponding base configuration and set `au_temporal_mode` to `legacy`. For reproducible experiments, keep the SZ-PAB version, training seed, data split, and training budget fixed while comparing `legacy`, `mean`, `filter`, and `shared` modes.
+
+Training checkpoints are written under `output/<experiment>/point_cloud/`. Deformation network parameters are saved in `deformation.pth`; SZ-PAB region definitions and CIT-AE architecture settings are saved beside the model checkpoint. Use a new output directory for each experiment.
 
 ## Inference
+
+`render.py` is the inference entry point. The model directory should contain the requested iteration under `point_cloud/`.
 
 ### Self-reconstruction or test split
 
 ```shell
 python render.py \
-  -s data/obama \
-  -m weights/obama \
-  --configs arguments/64_dim_1_transformer.py \
+  -s data/<subject> \
+  -m weights/<subject> \
+  --configs arguments/cit_ae_64_dim_1.py \
   --iteration 10000 \
   --batch 8 \
   --skip_train
 ```
 
-Rendered videos and attention visualizations are written below
-`weights/obama/test/ours_10000/`.
+Rendered videos and attention visualizations are written below the model directory, for example `weights/<subject>/test/ours_10000/`.
 
 ### Custom audio and AU control
 
-Place the custom WAV, the frame-aligned DeepSpeech feature array, and the AU
-CSV inside the processed subject directory. The audio feature array must have
-shape `[N, 16, 29]`. The CSV may use values in `[0, 5]` (OpenFace convention)
-or normalized values in `[0, 1]` and must contain:
-
-```text
-AU01_r, AU02_r, AU04_r, AU06_r, AU09_r, AU45_r
-```
-
-An editable template is provided at
-[examples/custom_au.csv](examples/custom_au.csv).
+Place the custom WAV, its frame-aligned DeepSpeech feature array, and the AU CSV in the processed subject directory. The audio feature array must have shape `[N,16,29]`. The CSV must contain `AU01_r`, `AU02_r`, `AU04_r`, `AU06_r`, `AU09_r`, and `AU45_r`; AU values may use OpenFace `[0,5]` or normalized `[0,1]` units.
 
 ```shell
 python render.py \
-  -s data/obama \
-  -m weights/obama \
-  --configs arguments/64_dim_1_transformer.py \
+  -s data/<subject> \
+  -m weights/<subject> \
+  --configs arguments/cit_ae_64_dim_1.py \
   --iteration 10000 \
   --batch 8 \
   --custom_aud custom_aud.npy \
@@ -141,49 +117,30 @@ python render.py \
   --skip_test
 ```
 
-The output length follows the custom audio feature array. The validation-set
-camera trajectory is cycled as needed, and the AU trajectory is padded or
-truncated to the same length. For precise control, generate one CSV row per
-rendered frame.
+For CIT-AE custom rendering, the AU CSV must have exactly one row per rendered audio frame. Set `custom_au_clip_manifest` to a valid manifest describing the custom trajectory, or explicitly enable single-clip mode after confirming the trajectory is one continuous clip. The validation camera path may cycle, but the custom AU timeline must not cycle with it.
 
-<details>
-<summary><strong>Key command-line arguments</strong></summary>
-
-- `-s`, `--source_path`: processed subject directory.
-- `-m`, `--model_path`: subject-specific pretrained model directory.
-- `--iteration`: model iteration to load; bundled models use `10000`.
-- `--batch`: frames per rendering batch; reduce it if GPU memory is limited.
-- `--custom_aud`: DeepSpeech `.npy` filename relative to `source_path`.
-- `--custom_wav`: WAV filename relative to `source_path`.
-- `--custom_au`: AU CSV filename relative to `source_path`.
-- `--skip_train`, `--skip_test`: disable standard split rendering.
-
-</details>
+The legacy inference path can use `arguments/64_dim_1_transformer.py`. Always use a configuration whose SZ-PAB and CIT-AE architecture settings match the checkpoint.
 
 ## Repository layout
 
 ```text
-Emozone/
-  arguments/             model configuration
-  gaussian_renderer/     differentiable 3DGS rendering
-  scene/                 EmoZone deformation and data loading
-  submodules/            CUDA rasterizer and nearest-neighbor kernels
-  utils/                 inference utilities
-  examples/              AU-control input template
-  media/                 paper figures used by this README
-  weights/               pretrained-model placement guide
-  render.py              inference entry point
-  requirements.txt       Python dependencies
+arguments/             model and experiment configurations
+gaussian_renderer/     differentiable 3DGS rendering
+scene/                 data loading, deformation, SZ-PAB, CIT-AE
+submodules/            CUDA rasterizer and nearest-neighbor kernels
+utils/                 AU windowing and training utilities
+examples/              AU-control input template
+media/                 paper figures and supplementary demo
+train.py               training entry point
+render.py              inference entry point
+requirements.txt       Python dependencies
 ```
 
 ## Acknowledgements
 
-We thank the authors of GaussianTalker, 3D Gaussian Splatting, and the public
-datasets and tools used in this work, including MEAD and OpenFace.
+We thank the authors of GaussianTalker, 3D Gaussian Splatting, and the public datasets and tools used in this work, including MEAD and OpenFace.
 
 ## Citation
-
-If you find this work useful, please cite:
 
 ```bibtex
 @inproceedings{chen2026emozone,
