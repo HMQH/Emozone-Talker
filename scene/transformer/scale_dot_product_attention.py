@@ -21,7 +21,7 @@ class ScaleDotProductAttention(nn.Module):
         super(ScaleDotProductAttention, self).__init__()
         self.softmax = nn.Softmax(dim=-1)
 
-    def forward(self, q, k, v, mask=None, e=1e-12):
+    def forward(self, q, k, v, mask=None, e=1e-12, attn_bias=None):
         # input is 4 dimension tensor
         # [batch_size, head, length, d_tensor]
         batch_size, head, length, d_tensor = k.size()
@@ -29,6 +29,8 @@ class ScaleDotProductAttention(nn.Module):
         # 1. dot product Query with Key^T to compute similarity
         k_t = k.transpose(2, 3)  # transpose
         score = (q @ k_t) / math.sqrt(d_tensor)  # scaled dot product
+        if attn_bias is not None:
+            score = score + attn_bias.to(device=score.device, dtype=score.dtype)
 
         # 2. apply masking (opt)
         if mask is not None:

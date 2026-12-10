@@ -16,6 +16,8 @@ from scene.grid import DenseGrid
 from scene.networks import AudioNet, AudioAttNet, MLP
 from scene.canonical_tri_plane import canonical_tri_plane
 from scene.transformer.transformer import Spatial_Audio_Attention_Module
+from utils.sz_pab import CanonicalZones, region_stats
+from scene.au_temporal import TemporalAUEncoder
 
 # from scene.grid import HashHexPlane
 class Deformation(nn.Module):
@@ -52,6 +54,16 @@ class Deformation(nn.Module):
             self.static_mlp = nn.Sequential(nn.ReLU(),nn.Linear(self.W,self.W),nn.ReLU(),nn.Linear(self.W, 1))
         
         self.transformer = Spatial_Audio_Attention_Module(args)
+        temporal_mode = getattr(args, 'au_temporal_mode', 'legacy')
+        if temporal_mode not in ('legacy', 'mean', 'filter', 'shared'):
+            raise ValueError('Invalid au_temporal_mode')
+        self.au_temporal = None if temporal_mode == 'legacy' else TemporalAUEncoder(
+            window=getattr(args, 'au_window_size', 8), d_model=args.d_model,
+            mode=temporal_mode, hidden=getattr(args, 'au_temporal_hidden', 128),
+            shared_dim=getattr(args, 'au_shared_dim', 64))
+        self.au_temporal_debug = None
+        self.sz_regions = CanonicalZones()
+        self.sz_context = None
         self.ratio=0
         self.create_net()
         
@@ -219,22 +231,50 @@ class Deformation(nn.Module):
         
         enc_a = torch.cat(enc_a_list,dim=0) # B, 1, 32
         enc_eye = self.eye_encoding(eye_features).unsqueeze(1) # B, 1, 32
-        #2.1修改 - 每个AU独立处理，使用独立的编码器
-        enc_au1 = self.au_encoding(au_au1_features, batch_size=B, au_type="au1").unsqueeze(1)  # (B, 1, 32)
-        enc_au2 = self.au_encoding(au_au2_features, batch_size=B, au_type="au2").unsqueeze(1)  # (B, 1, 32)
-        enc_au4 = self.au_encoding(au_au4_features, batch_size=B, au_type="au4").unsqueeze(1)  # (B, 1, 32)
-        enc_eye_group = self.au_encoding(au_eye_features, batch_size=B, au_type="eye").unsqueeze(1)  # (B, 1, 32)
-        enc_nose = self.au_encoding(au_nose_features, batch_size=B, au_type="nose").unsqueeze(1)  # (B, 1, 32)
+        values = (au_au1_features, au_au2_features, au_au4_features,
+                  au_eye_features, au_nose_features)
+        temporal_mode = getattr(self.args, 'au_temporal_mode', 'legacy')
+        slots = None
+        if temporal_mode == 'legacy':
+            center_values = values
+        else:
+            if any(v is None or v.ndim != 3 or v.shape[-1] != 1 for v in values):
+                raise ValueError('CIT-AE AU inputs must have shape [B,T,1]')
+            window = torch.cat(values, dim=-1)
+            if temporal_mode == 'shared':
+                slots, shared, filtered = self.au_temporal(window)
+                self.au_temporal_debug = {
+                    'center': window[:, window.shape[1] // 2].detach(),
+                    'features': filtered.detach(), 'shared': shared.detach()}
+            else:
+                filtered = self.au_temporal.features(window)
+                center_values = tuple(filtered[:, j:j + 1] for j in range(5))
+                self.au_temporal_debug = {
+                    'center': window[:, window.shape[1] // 2].detach(),
+                    'features': filtered.detach()}
+        if slots is None:
+            types = ('au1', 'au2', 'au4', 'eye', 'nose')
+            encoded = [self.au_encoding(v, batch_size=B, au_type=t)
+                       for v, t in zip(center_values, types)]
+            if self.args.d_model != 32:
+                projections = (self.au_au1_mlp, self.au_au2_mlp,
+                               self.au_au4_mlp, self.au_eye_mlp,
+                               self.au_nose_mlp)
+                encoded = [p(v) for p, v in zip(projections, encoded)]
+            slots = torch.stack(encoded, dim=1)
+        enc_au1, enc_au2, enc_au4, enc_eye_group, enc_nose = slots.unbind(dim=1)
+        enc_au1 = enc_au1.unsqueeze(1)
+        enc_au2 = enc_au2.unsqueeze(1)
+        enc_au4 = enc_au4.unsqueeze(1)
+        enc_eye_group = enc_eye_group.unsqueeze(1)
+        enc_nose = enc_nose.unsqueeze(1)
         enc_cam = self.cam_mlp(cam_features).unsqueeze(1)
         
         if self.args.d_model != 32:
             enc_a = self.audio_mlp(enc_a) # B, 1, dim
             enc_eye = self.eye_mlp(enc_eye) # B, 1, dim
-            enc_au1 = self.au_au1_mlp(enc_au1)
-            enc_au2 = self.au_au2_mlp(enc_au2)
-            enc_au4 = self.au_au4_mlp(enc_au4)
-            enc_eye_group = self.au_eye_mlp(enc_eye_group)
-            enc_nose = self.au_nose_mlp(enc_nose)
+            # AU projections are applied above for legacy/mean/filter modes;
+            # shared mode already returns d_model-sized token slots.
         
         enc_source = torch.cat([enc_a,enc_eye, 
             enc_au1,  # AU1
@@ -243,10 +283,20 @@ class Deformation(nn.Module):
             enc_eye_group,  # 眼部组
             enc_nose,  # 鼻子组
             enc_cam, self.null_vector.repeat(B,1,1)],dim = 1) # B, 8, dim
-        x, attention = self.transformer(enc_x, enc_source)
+        region_mode = getattr(self.args, 'sz_region_mode', 'legacy')
+        loss_mode = getattr(self.args, 'sz_loss_mode', 'legacy')
+        if region_mode not in ('legacy', 'canonical') or loss_mode not in ('legacy', 'per_frame'):
+            raise ValueError('Invalid SZ-PAB mode')
+        if getattr(self.args, 'use_sz_pab', False) and region_mode != 'canonical':
+            raise ValueError('SZ-PAB requires canonical regions')
+        if loss_mode == 'per_frame' and region_mode != 'canonical':
+            raise ValueError('Per-frame RAAR requires canonical regions')
+        region_ids = self.sz_regions(rays_pts_emb[..., :3]) if region_mode == 'canonical' else None
+        x, attention = self.transformer(enc_x, enc_source, region_ids=region_ids)
+        self.sz_context = region_stats(attention, region_ids) if region_ids is not None else None
 
         # 1.26 新添加：计算区域注意力统计值，用于注意力约束 Loss
-        if getattr(self.args, 'use_attention_constraint', False):
+        if getattr(self.args, 'use_attention_constraint', False) and loss_mode == 'legacy':
             # 获取 3D 坐标并生成 mask (基于3D 坐标阈值)
             # rays_pts_emb 前 3 维是原始坐标
             points_3d = rays_pts_emb[:, :3] if rays_pts_emb.dim() == 2 else rays_pts_emb[:, :, :3]
@@ -323,6 +373,8 @@ class Deformation(nn.Module):
         return x, attention
     
     def attention_query_audio(self, rays_pts_emb, scales_emb, rotations_emb, audio_features, eye_features, au_au1_features=None, au_au2_features=None, au_au4_features=None, au_eye_features=None, au_nose_features=None):
+        if getattr(self.args, 'au_temporal_mode', 'legacy') != 'legacy':
+            raise RuntimeError('CIT-AE requires the batch deformation path')
         # audio_features [1, 8, 29, 16])
         if self.only_infer:
             if self.enc_x == None:

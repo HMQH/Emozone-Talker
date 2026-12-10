@@ -78,32 +78,35 @@ def render_from_batch(viewpoint_cameras, pc : GaussianModel, pipe, random_color=
         cam_features.append(torch.from_numpy(np.concatenate((viewpoint_camera.R.reshape(-1), viewpoint_camera.T.reshape(-1))).reshape(1,-1)).to(means3D.device))
         bg_w_torso_list.append(viewpoint_camera.bg_w_torso.cpu())
 
-        # 新AU组：未启用时用全零填充，保持fine阶段始终有值
-        #2.1修改 - 每个AU独立处理
-        if getattr(viewpoint_camera, "au_au1_f", None) is not None:
-            au_au1_features.append(torch.from_numpy(np.asarray(viewpoint_camera.au_au1_f)).float().unsqueeze(0).to(means3D.device))
+        temporal_mode = getattr(pc._deformation.deformation_net.args,
+                                'au_temporal_mode', 'legacy')
+        if temporal_mode == 'legacy':
+            # Keep the original center-frame path for compatibility.
+            au_values = (getattr(viewpoint_camera, 'au_au1_f', None),
+                         getattr(viewpoint_camera, 'au_au2_f', None),
+                         getattr(viewpoint_camera, 'au_au4_f', None),
+                         getattr(viewpoint_camera, 'au_eye_f', None),
+                         getattr(viewpoint_camera, 'au_nose_f', None))
+            targets = (au_au1_features, au_au2_features, au_au4_features,
+                       au_eye_features, au_nose_features)
+            for value, destination in zip(au_values, targets):
+                if value is None:
+                    destination.append(torch.zeros((1, 1), device=means3D.device))
+                else:
+                    destination.append(torch.as_tensor(np.asarray(value), dtype=means3D.dtype,
+                                                       device=means3D.device).reshape(1, -1))
         else:
-            au_au1_features.append(torch.zeros((1, 1), device=means3D.device))
-
-        if getattr(viewpoint_camera, "au_au2_f", None) is not None:
-            au_au2_features.append(torch.from_numpy(np.asarray(viewpoint_camera.au_au2_f)).float().unsqueeze(0).to(means3D.device))
-        else:
-            au_au2_features.append(torch.zeros((1, 1), device=means3D.device))
-
-        if getattr(viewpoint_camera, "au_au4_f", None) is not None:
-            au_au4_features.append(torch.from_numpy(np.asarray(viewpoint_camera.au_au4_f)).float().unsqueeze(0).to(means3D.device))
-        else:
-            au_au4_features.append(torch.zeros((1, 1), device=means3D.device))
-
-        if getattr(viewpoint_camera, "au_eye_f", None) is not None:
-            au_eye_features.append(torch.from_numpy(np.asarray(viewpoint_camera.au_eye_f)).float().unsqueeze(0).to(means3D.device))
-        else:
-            au_eye_features.append(torch.zeros((1, 1), device=means3D.device))
-
-        if getattr(viewpoint_camera, "au_nose_f", None) is not None:
-            au_nose_features.append(torch.from_numpy(np.asarray(viewpoint_camera.au_nose_f)).float().unsqueeze(0).to(means3D.device))
-        else:
-            au_nose_features.append(torch.zeros((1, 1), device=means3D.device))
+            window_size = getattr(pc._deformation.deformation_net.args,
+                                  'au_window_size', 8)
+            window = getattr(viewpoint_camera, 'au_window', None)
+            if window is None or np.asarray(window).shape != (window_size, 5):
+                raise ValueError('CIT-AE requires an aligned AU window[T,5]')
+            values = torch.as_tensor(window, dtype=means3D.dtype,
+                                     device=means3D.device).unsqueeze(0)
+            for j, destination in enumerate((au_au1_features, au_au2_features,
+                                               au_au4_features, au_eye_features,
+                                               au_nose_features)):
+                destination.append(values[:, :, j:j + 1])
         
         bg_image = viewpoint_camera.bg_w_torso.to('cuda')
         
@@ -355,6 +358,7 @@ def render_from_batch(viewpoint_cameras, pc : GaussianModel, pipe, random_color=
         inference_time = time()-time1
         
         
+    sz_context = pc._deformation.deformation_net.sz_context if stage == 'fine' else None
     return {"rendered_image_tensor": rendered_image_tensor,
         "gt_tensor":gt_tensor,
         "viewspace_points": screenspace_points,
@@ -366,6 +370,7 @@ def render_from_batch(viewpoint_cameras, pc : GaussianModel, pipe, random_color=
         "eye_attention": eye_image_tensor,
         "cam_attention" : cam_image_tensor,
         "null_attention": null_image_tensor,
+        "sz": sz_context,
         #1.26新添加修改
         "mask_upper_attention": mask_upper_image_tensor,
         "mask_mouth_attention": mask_mouth_image_tensor,

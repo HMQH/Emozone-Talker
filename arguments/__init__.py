@@ -48,6 +48,10 @@ class ModelParams(ParamGroup):
     def __init__(self, parser, sentinel=False):
         self.sh_degree = 3
         self._source_path = ""
+        self.validation_source_path = ""
+        self.au_clip_manifest = ""
+        self.custom_au_clip_manifest = ""
+        self.au_allow_single_clip = False
         self._model_path = ""
         self._images = "images"
         self._resolution = -1
@@ -118,6 +122,15 @@ class ModelHiddenParams(ParamGroup):
         self.train_tri_plane=False
         self.pos_emb=True
         self.debug_attn=False  # 调试：打印注意力权重分布
+        self.use_sz_pab = False
+        self.use_attention_constraint = False
+        self.sz_pab_init = 0.0
+        self.sz_region_mode = 'legacy'
+        self.sz_loss_mode = 'legacy'
+        self.au_temporal_mode = 'legacy'
+        self.au_window_size = 8
+        self.au_temporal_hidden = 128
+        self.au_shared_dim = 64
         
         super().__init__(parser, "ModelHiddenParams")
         
@@ -127,6 +140,8 @@ class OptimizationParams(ParamGroup):
         self.zerostamp_init=False
         self.custom_sampler=None
         self.iterations = 30_000
+        self.attn_constraint_weight = 0.001
+        self.attn_constraint_margin = 0.05
         self.coarse_iterations = 3000
         self.position_lr_init = 0.00016
         self.position_lr_final = 0.0000016
@@ -182,8 +197,9 @@ def get_combined_args(parser : ArgumentParser):
         with open(cfgfilepath) as cfg_file:
             print("Config file found: {}".format(cfgfilepath))
             cfgfile_string = cfg_file.read()
-    except (TypeError, OSError):
-        print("Config file not found; using command-line and config defaults")
+    except TypeError:
+        print("Config file not found at")
+        pass
     args_cfgfile = eval(cfgfile_string)
 
     merged_dict = vars(args_cfgfile).copy()

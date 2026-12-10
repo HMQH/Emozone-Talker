@@ -175,6 +175,8 @@ class FourDGSdataset(Dataset):
                 au_au4_f=getattr(caminfo, "au_au4", None),   # AU4
                 au_eye_f=getattr(caminfo, "au_eye", None),    # 眼部AU组
                 au_nose_f=getattr(caminfo, "au_nose", None),  # 鼻子AU组
+                au_window=getattr(caminfo, "au_window", None),
+                au_source_frame_id=getattr(caminfo, "au_source_frame_id", -1),
                 face_rect=face_rect,  # 脸部边界框
                 lhalf_rect=lhalf_rect,  # 左半脸边界框
                 eye_rect=eye_rect,  # 眼部边界框

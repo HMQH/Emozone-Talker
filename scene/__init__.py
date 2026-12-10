@@ -12,6 +12,9 @@
 import os
 import random
 import json
+from pathlib import Path
+import numpy as np
+import torch
 from utils.system_utils import searchForMaxIteration
 # from scene.dataset_readers import sceneLoadTypeCallbacks
 from scene.talking_dataset_readers import sceneLoadTypeCallbacks2
@@ -21,6 +24,7 @@ from arguments import ModelParams
 from utils.camera_utils import cameraList_from_camInfos, camera_to_JSON
 from torch.utils.data import Dataset
 from scene.dataset_readers import add_points
+from utils.sz_pab import build_zone_definition
 
 from torchvision.utils import save_image
 class Scene:
@@ -82,6 +86,34 @@ class Scene:
         else:
             self.gaussians.create_from_pcd(scene_info.point_cloud, self.cameras_extent, self.maxtime)
 
+        # Keep one fixed, checkpointed canonical ROI for all fine-stage forwards.
+        dn = self.gaussians._deformation.deformation_net
+        sz_enabled = (getattr(dn.args, 'use_sz_pab', False)
+                      or getattr(dn.args, 'use_attention_constraint', False))
+        if sz_enabled and getattr(dn.args, 'sz_region_mode', 'legacy') == 'canonical':
+            region_path = None
+            if self.loaded_iter:
+                region_path = (Path(self.model_path) / 'point_cloud' /
+                               ('iteration_' + str(self.loaded_iter)) / 'sz_regions.pt')
+            if region_path is not None and region_path.is_file():
+                definition = torch.load(str(region_path), map_location='cpu')
+                dn.sz_regions.load_definition(definition)
+            else:
+                if getattr(dn, 'sz_checkpoint_has_bias', False):
+                    raise RuntimeError('SZ-PAB checkpoint is missing sz_regions.pt')
+                if len(self.train_camera) == 0:
+                    raise RuntimeError('Cannot initialize SZ regions: no training cameras')
+                info = self.train_camera.dataset[0]
+                camera = self.train_camera[0]
+                lms_path = Path(info.full_image_path).with_suffix('.lms')
+                if not lms_path.is_file():
+                    raise FileNotFoundError('Canonical landmark file not found: ' + str(lms_path))
+                # This reader stores landmarks as (y, x); convert to pixel (x, y).
+                landmarks_xy = np.loadtxt(str(lms_path))[:, [1, 0]]
+                definition = build_zone_definition(camera, landmarks_xy,
+                                                   frame_path=info.full_image_path)
+                dn.sz_regions.load_definition(definition)
+
     def save(self, iteration, stage, image=None, image_idx = None):
         if stage == "coarse":
             point_cloud_path = os.path.join(self.model_path, "point_cloud/coarse_iteration_{}".format(iteration))
@@ -90,6 +122,25 @@ class Scene:
             point_cloud_path = os.path.join(self.model_path, "point_cloud/iteration_{}".format(iteration))
         self.gaussians.save_ply(os.path.join(point_cloud_path, "point_cloud.ply"))
         self.gaussians.save_deformation(point_cloud_path)
+        dn = self.gaussians._deformation.deformation_net
+        if dn.sz_regions.ready:
+            torch.save(dn.sz_regions.definition(), os.path.join(point_cloud_path, 'sz_regions.pt'))
+        temporal_mode = getattr(dn.args, 'au_temporal_mode', 'legacy')
+        if temporal_mode != 'legacy':
+            config = {
+                'architecture': 'main_scalar',
+                'mode': temporal_mode,
+                'window': int(getattr(dn.args, 'au_window_size', 8)),
+                'channels': ['AU1', 'AU2', 'AU4', 'AU6', 'AU9'],
+                'center_index': int(getattr(dn.args, 'au_window_size', 8)) // 2,
+                'padding': 'replicate',
+                'hidden': int(getattr(dn.args, 'au_temporal_hidden', 128)),
+                'shared_dim': int(getattr(dn.args, 'au_shared_dim', 64)),
+                'token_layout': 'audio=0,blink=1,AU=2:7,camera=7,null=8',
+                'unit': '[0,1]',
+            }
+            with open(os.path.join(point_cloud_path, 'au_temporal_config.json'), 'w', encoding='utf-8') as handle:
+                json.dump(config, handle, indent=2)
         
         if image is not None:
             save_image(image, os.path.join(point_cloud_path, str(image_idx) + ".png"))

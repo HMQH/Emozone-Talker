@@ -4,11 +4,13 @@ import torch
 from scene.transformer.layer_norm import LayerNorm
 from scene.transformer.multi_head_attention import MultiHeadAttention
 from scene.transformer.position_wise_feed_forward import PositionwiseFeedForward
+from utils.sz_pab import RegionAttentionBias
 
 class Spatial_Audio_Attention_Layer(nn.Module):
     def __init__(self,args):
         super(Spatial_Audio_Attention_Layer, self).__init__()
         self.args = args
+        self.region_bias = RegionAttentionBias(args.n_head, getattr(args, 'sz_pab_init', 0.0))
         
         self.enc_dec_attention = MultiHeadAttention(d_model=self.args.d_model, n_head=self.args.n_head)
         self.norm1 = LayerNorm(d_model=self.args.d_model)
@@ -18,9 +20,14 @@ class Spatial_Audio_Attention_Layer(nn.Module):
         self.norm2 = LayerNorm(d_model=self.args.d_model)
         self.dropout2 = nn.Dropout(p=self.args.drop_prob)
         
-    def forward(self, x, enc_source):
+    def forward(self, x, enc_source, region_ids=None):
         _x = x
-        x, att = self.enc_dec_attention(q=x, k=enc_source, v=enc_source, mask=None)
+        bias = None
+        if getattr(self.args, 'use_sz_pab', False):
+            if region_ids is None or region_ids.numel() != x.shape[1]:
+                raise RuntimeError('Missing or mismatched SZ regions')
+            bias = self.region_bias(region_ids, enc_source.shape[1])
+        x, att = self.enc_dec_attention(q=x, k=enc_source, v=enc_source, mask=None, attn_bias=bias)
         
         # 4. add and norm
         x = self.dropout1(x)
@@ -43,10 +50,10 @@ class Spatial_Audio_Attention_Module(nn.Module):
         self.args = args
         self.layers = nn.ModuleList([Spatial_Audio_Attention_Layer(args) for _ in range(args.n_layer)])
         
-    def forward(self,x, enc_source):
+    def forward(self,x, enc_source, region_ids=None):
         attention = []
         for layer in self.layers:
-            x,att = layer(x, enc_source)
+            x,att = layer(x, enc_source, region_ids=region_ids)
             attention.append(att.mean(dim=1).unsqueeze(dim=1))
         attention = torch.cat(attention,dim=1) #B, layer, N, 3
         return x, attention

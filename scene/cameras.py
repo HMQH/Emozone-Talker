@@ -19,7 +19,8 @@ class Camera(nn.Module):
                  image_name, uid, trans=np.array([0.0, 0.0, 0.0]), scale=1.0, data_device = "cuda", 
                  aud_f = None, eye_f = None, depth=None,
                  face_rect = None, lhalf_rect = None, eye_rect = None, lips_rect = None, bg_w_torso = None,
-                 au_au1_f=None, au_au2_f=None, au_au4_f=None, au_eye_f=None, au_nose_f=None, aud_id=0):
+                 au_au1_f=None, au_au2_f=None, au_au4_f=None, au_eye_f=None, au_nose_f=None, aud_id=0,
+                 au_window=None, au_source_frame_id=-1):
         super(Camera, self).__init__()
 
         self.uid = uid
@@ -36,6 +37,8 @@ class Camera(nn.Module):
         self.au_au4_f = au_au4_f
         self.au_eye_f = au_eye_f
         self.au_nose_f = au_nose_f
+        self.au_window = au_window
+        self.au_source_frame_id = au_source_frame_id
         try:
             self.data_device = torch.device(data_device)
         except Exception as e:

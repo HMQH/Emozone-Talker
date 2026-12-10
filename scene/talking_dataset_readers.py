@@ -36,6 +36,11 @@ import cv2
 
 from scene.dataset_readers import read_timeline, getNerfppNorm
 
+#0129
+# 导入 JAANet 提取器
+from utils.jaanet_extractor import JaaNetExtractor
+from utils.au_temporal_windows import pack_au_bank, build_split_windows, resolve_clip_ranges
+#0129
 class CameraInfo(NamedTuple):
     uid: int
     R: np.array
@@ -68,6 +73,8 @@ class CameraInfo(NamedTuple):
     eye_rect: list
     lips_rect: list
     aud_id: int = 0  # 3.15新添加：同步损失：全局帧索引，用于从 wav 提取对应音频
+    au_window: np.ndarray = None
+    au_source_frame_id: int = -1
    
 class SceneInfo(NamedTuple):
     point_cloud: BasicPointCloud
@@ -257,9 +264,6 @@ def extract_au_from_video_jaanet(
     frame_stride: int = 1,
     cache_dir: str = None,
 ):
-    # JAANet is optional for inference from a complete AU CSV. Import it only
-    # when video-based AU extraction is explicitly requested.
-    from utils.jaanet_extractor import JaaNetExtractor
     """
     从视频文件使用 JAANet 提取 AU 值。
     
@@ -536,11 +540,20 @@ def readCamerasFromTracksTransforms(path, meshfile, transformsfile, aud_features
     fovx = focal2fov(contents['fl_x'],contents['w'])
     fovy = focal2fov(contents['fl_y'],contents['h'])
     frames = contents["frames"]
-    if custom_aud:
-        if len(frames) == 0:
-            raise ValueError(f"No camera frames found in {transformsfile}")
-        target_count = int(aud_features.shape[0])
-        frames = [frames[i % len(frames)] for i in range(target_count)]
+    temporal_mode = getattr(args, 'au_temporal_mode', 'legacy') if args is not None else 'legacy'
+    au_windows = None
+    if temporal_mode != 'legacy':
+        bank = pack_au_bank(au_features)
+        manifest_key = 'custom_au_clip_manifest' if use_custom_au else 'au_clip_manifest'
+        manifest = getattr(args, manifest_key, '') if args is not None else ''
+        ranges = resolve_clip_ranges(
+            len(bank), manifest,
+            getattr(args, 'au_allow_single_clip', False) if args is not None else False)
+        source_ids = list(range(len(frames))) if use_custom_au else [int(f['img_id']) for f in frames]
+        au_windows, _, summary = build_split_windows(
+            bank, source_ids, ranges,
+            window=getattr(args, 'au_window_size', 8) if args is not None else 8)
+        print('[CIT-AE] %s window summary: %s' % (transformsfile, summary), flush=True)
     f_path = os.path.join(path, "ori_imgs")
     
     FovY = fovy 
@@ -613,11 +626,7 @@ def readCamerasFromTracksTransforms(path, meshfile, transformsfile, aud_features
         else:
             eye_area = eye_features[frame['img_id']]
         # 兼容 AU45 输入为 0-5（OpenFace）或 0-1（手工/JAANet）
-        eye_area = normalize_au_values(
-            eye_area,
-            max_value=5,
-            auto_detect=use_custom_au,
-        )
+        eye_area = normalize_au_values(eye_area, max_value=5,auto_detect=False)
         # 选择性加载其他AU组,未启用时返回None，渲染阶段再用全零填充
         use_au_au1 = getattr(args, "use_au_au1", False) if args is not None else False
         use_au_au2 = getattr(args, "use_au_au2", False) if args is not None else False
@@ -632,6 +641,7 @@ def readCamerasFromTracksTransforms(path, meshfile, transformsfile, aud_features
         au4_au = au_features["au4"][frame_id] if use_au_au4 else None
         eye_group_au = au_features["eye"][frame_id] if use_au_eye else None
         nose_au = au_features["nose"][frame_id] if use_au_nose else None
+        au_window = au_windows.get(frame_id) if au_windows is not None else None
         #0129
         xmin, xmax = int(lms[36:48, 1].min()), int(lms[36:48, 1].max())
         ymin, ymax = int(lms[36:48, 0].min()), int(lms[36:48, 0].max())
@@ -683,7 +693,8 @@ def readCamerasFromTracksTransforms(path, meshfile, transformsfile, aud_features
                         mask=seg, mask_path=mask_path, trans=trans_infos[frame["img_id"]],
                         face_rect=face_rect, lhalf_rect=lhalf_rect, aud_f=aud_feature, eye_f=eye_area,
                         au_au1=au1_au, au_au2=au2_au, au_au4=au4_au, au_eye=eye_group_au, au_nose=nose_au,
-                        eye_rect=eye_rect, lips_rect=lips_rect, aud_id=frame.get("aud_id", idx)))
+                        eye_rect=eye_rect, lips_rect=lips_rect, aud_id=frame.get("aud_id", idx),
+                        au_window=au_window, au_source_frame_id=int(frame_id)))
     return cam_infos     
 
 
@@ -792,9 +803,6 @@ def readTalkingPortraitDatasetInfo(path, white_background, eval, extension=".jpg
     with open(os.path.join(path, "transforms_val.json")) as json_file:
         val_contents = json.load(json_file)
         target_frame_count = len(val_contents["frames"])
-    if custom_aud:
-        custom_audio_path = os.path.join(path, custom_aud)
-        target_frame_count = int(np.load(custom_audio_path, mmap_mode="r").shape[0])
 
     print("Reading Training Transforms")
     train_cam_infos = readCamerasFromTracksTransforms(path, "track_params.pt", "transforms_train.json", aud_features, eye_features, au_features, extension, timestamp_mapper, preload = False, args=args)
@@ -980,12 +988,17 @@ def readTalkingPortraitDatasetInfo(path, white_background, eval, extension=".jpg
             au_features_custom = {k: v[:target_frame_count] for k, v in au_features_custom.items()}
         elif current_len < target_frame_count:
             pad_len = target_frame_count - current_len
+            temporal_mode = getattr(args, 'au_temporal_mode', 'legacy') if args is not None else 'legacy'
+            if temporal_mode != 'legacy':
+                raise ValueError(
+                    'CIT-AE custom AU length must exactly match render frames; '
+                    'refusing zero padding that would create a false temporal signal')
             print(f"[INFO] Custom AU length ({current_len}) < frames ({target_frame_count}), padding {pad_len} zeros...")
             eye_features_custom = np.pad(eye_features_custom, (0, pad_len), 'constant', constant_values=0)
             au_features_custom = {
-                k: np.pad(v, ((0, pad_len), (0, 0)), mode="constant")
-                for k, v in au_features_custom.items()
-            }
+                k: np.pad(v, ((0, pad_len), (0, 0)), 'constant', constant_values=0)
+                if np.asarray(v).ndim == 2 else np.pad(v, (0, pad_len), 'constant', constant_values=0)
+                for k, v in au_features_custom.items()}
         else:
             print(f"[INFO] Custom AU length ({current_len}) matches frames ({target_frame_count})")
 

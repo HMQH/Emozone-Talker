@@ -14,6 +14,8 @@ import numpy as np
 from utils.general_utils import inverse_sigmoid, get_expon_lr_func, build_rotation
 from torch import nn
 import os
+import json
+import open3d as o3d
 from utils.system_utils import mkdir_p
 from plyfile import PlyData, PlyElement
 from random import randint
@@ -247,7 +249,31 @@ class GaussianModel:
     def load_model(self, path):
         print("loading model from exists{}".format(path))
         weight_dict = torch.load(os.path.join(path,"deformation.pth"),map_location="cuda")
-        self._deformation.load_state_dict(weight_dict)
+        dn = self._deformation.deformation_net
+        config_path = os.path.join(path, 'au_temporal_config.json')
+        if os.path.exists(config_path):
+            with open(config_path, encoding='utf-8') as handle:
+                temporal_config = json.load(handle)
+            expected_mode = getattr(dn.args, 'au_temporal_mode', 'legacy')
+            expected_window = int(getattr(dn.args, 'au_window_size', 8))
+            if (temporal_config.get('architecture') != 'main_scalar' or
+                    temporal_config.get('mode') != expected_mode or
+                    int(temporal_config.get('window', -1)) != expected_window):
+                raise RuntimeError('CIT-AE checkpoint configuration does not match current model')
+        dn.sz_checkpoint_has_bias = any(k.endswith('.region_bias.table') for k in weight_dict)
+        target = self._deformation.state_dict()
+        missing, unexpected = set(target) - set(weight_dict), set(weight_dict) - set(target)
+        allowed = {k for k in target if k.endswith('.region_bias.table') or
+                   '.au_temporal.' in k}
+        if unexpected or missing - allowed:
+            raise RuntimeError('Checkpoint mismatch: missing=%s unexpected=%s' %
+                               (sorted(missing), sorted(unexpected)))
+        if missing:
+            if missing != allowed:
+                raise RuntimeError('Partially missing SZ-PAB parameters')
+            self._deformation.load_state_dict(weight_dict, strict=False)
+        else:
+            self._deformation.load_state_dict(weight_dict, strict=True)
         self._deformation = self._deformation.to("cuda")
         self._deformation_table = torch.gt(torch.ones((self.get_xyz.shape[0]),device="cuda"),0)
         self._deformation_accum = torch.zeros((self.get_xyz.shape[0],3),device="cuda")
@@ -539,7 +565,6 @@ class GaussianModel:
         selected_xyz, new_xyz = self.add_point_by_mask(global_mask.to(self.get_xyz.device), self.displacement_scale)
         print("point growing,add point num:",global_mask.sum())
         if model_path is not None and iteration is not None:
-            import open3d as o3d
             point = combine_pointcloud(point_cloud, selected_xyz.detach().cpu().numpy(), new_xyz.detach().cpu().numpy())
             write_path = os.path.join(model_path,"add_point_cloud")
             os.makedirs(write_path,exist_ok=True)
