@@ -38,7 +38,6 @@ from scene.dataset_readers import read_timeline, getNerfppNorm
 
 #0129
 # 导入 JAANet 提取器
-from utils.jaanet_extractor import JaaNetExtractor
 from utils.au_temporal_windows import pack_au_bank, build_split_windows, resolve_clip_ranges
 #0129
 class CameraInfo(NamedTuple):
@@ -371,6 +370,7 @@ def extract_au_from_video_jaanet(
     
     # 初始化 JAANet 提取器
     print(f"[INFO] 初始化 JAANet 提取器（dataset={jaanet_dataset}, version={jaanet_version}）...")
+    from utils.jaanet_extractor import JaaNetExtractor
     au_extractor = JaaNetExtractor(
         checkpoints_dir=jaanet_checkpoints_dir,
         dataset=jaanet_dataset,

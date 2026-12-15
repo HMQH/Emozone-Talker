@@ -327,9 +327,9 @@ if __name__ == "__main__":
     args = get_combined_args(parser)
     print("Rendering " , args.model_path)
     if args.configs:
-        import runpy
+        import mmcv
         from utils.params_utils import merge_hparams
-        config = runpy.run_path(args.configs)
+        config = mmcv.Config.fromfile(args.configs)
         args = merge_hparams(args, config)
     # Initialize system state (RNG)
     safe_state(args.quiet)

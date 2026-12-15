@@ -3,7 +3,7 @@
 <div align="center">
   <img src="media/teaser.png" alt="Fine-grained AU control and temporal editing results">
   <br>
-  [Paper](https://doi.org/10.1145/3767308.3835650) / [Pretrained Models](#pretrained-models) / [Training](#training) / [Inference](#inference)
+  [Paper](https://doi.org/10.1145/3767308.3835650) / [Pretrained Models](#released-example-mead_long_new-iteration-10000) / [Training](#training) / [Inference](#render-the-held-out-sequence)
 </div>
 
 This repository provides the EmoZone-Talker training and inference code. The model combines audio with editable facial Action Unit (AU) trajectories to control local expressions in audio-driven 3D Gaussian talking heads.
@@ -23,122 +23,148 @@ The editable AU controls are AU1, AU2, AU4, AU6, and AU9. AU45 controls blinking
 
 ## License
 
-This code is released for non-commercial research and evaluation under [LICENSE.md](LICENSE.md). It builds on [GaussianTalker](https://github.com/joungbinlee/GaussianTalker) and the [3D Gaussian Splatting](https://github.com/graphdeco-inria/gaussian-splatting) codebase. The bundled rasterizer retains its original license in `submodules/custom-bg-depth-diff-gaussian-rasterization/LICENSE.md`.
+This code retains the non-commercial research and evaluation terms in [LICENSE.md](LICENSE.md). It builds on [GaussianTalker](https://github.com/joungbinlee/GaussianTalker) and 3D Gaussian Splatting; bundled dependencies retain their own licenses.
 
 ## Setup
 
-A CUDA-capable NVIDIA GPU and a working CUDA 11.7 toolchain are required. The reference environment uses Python 3.8 and PyTorch 1.13.1.
+Run commands from the repository root. The reference environment is Python 3.8, PyTorch 1.13.1, and CUDA 11.7. Compile the bundled CUDA extensions on your machine and install FFmpeg on `PATH`.
 
-```shell
+```bash
+git lfs install
+git clone --branch cit-ae-sz-pab-update https://github.com/HMQH/Emozone-Talker.git
+cd Emozone-Talker
+git lfs pull
 conda create -n emozone python=3.8 -y
 conda activate emozone
 pip install -r requirements.txt
 pip install -e submodules/custom-bg-depth-diff-gaussian-rasterization
 pip install -e submodules/simple-knn
+export EMOZONE_ROOT="$PWD"
 ```
 
-Install FFmpeg and ensure `ffmpeg` is available on `PATH`. CUDA extensions must be compiled on the target machine.
+The MEAD_long_new binary weights are stored in Git LFS. Install Git LFS before cloning, and run `git lfs pull` if your checkout contains small pointer files instead of the tensors. Reduce `--batch 32` if GPU memory is insufficient. CSV-driven inference does not require JAANet or its checkpoints. Training with the configured AU teacher loss requires them separately.
 
-## Data and pretrained models
+## Released example: MEAD_long_new, iteration 10,000
 
-Training and rendering require processed subject data containing camera tracks, Gaussian initialization, images, audio features, AU tracks, and split metadata. Follow the data preparation protocol from [GaussianTalker](https://github.com/joungbinlee/GaussianTalker#data-preparation). Input video is expected at 25 FPS and audio at 16 kHz.
+[Browse/download the released model](weights/MEAD_long_new). This model was copied from the experiment `loss_same_att_constraint_sz_pab_and_cit_ae_retrain/MEAD_long_new`, at iteration 10,000. It enables **both SZ-PAB and CIT-AE** (`main_scalar`, `shared`, window 8, hidden 128, shared dimension 64). CIT-AE uses offsets `[-4,-3,-2,-1,0,1,2,3]` and repeats boundary frames. It uses future context and is intended for offline inference.
 
-A pretrained weight archive is distributed separately: [download iteration 10,000 models](https://github.com/HMQH/Emozone-Talker/releases/download/weights-v1/emozone-talker-weights-iter10000.zip). Extract it at the repository root to create `weights/<subject>/point_cloud/iteration_10000/`. Model weights are excluded from Git.
-
-A processed subject directory is expected to include the files needed by the selected split and rendering mode, commonly:
+The release contains the final inference snapshot and the full iteration-10,000 training checkpoint, about 72 MiB in total. Intermediate iterations, training logs, and rendered images are excluded.
 
 ```text
-data/<subject>/
-  gt_imgs/  ori_imgs/  torso_imgs/
-  au.csv  aud_ds.npy  aud_train.wav  aud_novel.wav
-  bc.jpg  fused.ply  track_params.pt
-  transforms_train.json  transforms_val.json
+weights/MEAD_long_new/
+  cfg_args                          # saved arguments with portable paths
+  chkpnt10000.pth                    # full checkpoint; not render.py's input
+  SHA256SUMS
+  point_cloud/iteration_10000/
+    point_cloud.ply
+    deformation.pth                 # includes trained CIT-AE and SZ-PAB parameters
+    deformation_table.pth
+    deformation_accum.pth
+    sz_regions.pt                   # fixed canonical region definitions
+    au_temporal_config.json
+```
+
+`render.py` reads the `point_cloud/iteration_10000/` files. Keep them together; do not substitute an older checkpoint or render this model with the legacy configuration. Verify the downloaded files with:
+
+```bash
+(cd weights/MEAD_long_new && sha256sum -c SHA256SUMS)
+```
+
+The earlier [11-subject weights archive](https://github.com/HMQH/Emozone-Talker/releases/download/weights-v1/emozone-talker-weights-iter10000.zip) is a separate release. Use the configuration appropriate to each checkpoint.
+
+### Example subject data
+
+`MEAD_long_new` is the local name of the processed subject sequence used by this checkpoint, not an official MEAD split name. The existing example has 6,060 source/AU frames: training IDs 0–5,508 (5,509 frames) and validation IDs 5,509–6,059 (551 frames). The supplied source manifest describes one range, 0–6,059. Preserve the original frame ordering, cameras, and split when using this model; arbitrary MEAD clips cannot replace this trained subject.
+
+The model weights are included, but the processed subject images, audio, and tracking assets are **not** included. Obtain the matching data separately. For preparing new subjects, follow [GaussianTalker data preparation](https://github.com/joungbinlee/GaussianTalker#data-preparation) and obtain MEAD from its original distribution. The preprocessing pipeline and third-party preprocessing models are not bundled here. Without the matching processed subject data, this release is not a standalone text/audio-to-video demo.
+
+Expected layout:
+
+```text
+data/MEAD_long_new/
+  gt_imgs/
+  ori_imgs/                         # numbered RGB frames and matching .lms landmarks
+  torso_imgs/
+  parsing/
+  au.csv
+  aud_ds.npy                        # source DeepSpeech features
+  aud.wav
+  aud_train.wav
+  aud_novel.wav
+  bc.jpg
+  track_params.pt
+  transforms_train.json
+  transforms_val.json
   clip_boundaries.json
 ```
 
-For CIT-AE, `clip_boundaries.json` must describe contiguous source-frame ranges covering the AU bank. Train and validation windows are constructed separately and must not cross split or clip boundaries.
+A portable copy of the example's [clip manifest](examples/MEAD_long_new/clip_boundaries.json) is included. Copy it only when the processed AU bank and frame order match the example exactly:
 
-## Training
-
-`train.py` is the training entry point. The supplied configurations are:
-
-- `arguments/sz_pab_64_dim_1.py`: SZ-PAB configuration.
-- `arguments/cit_ae_64_dim_1.py`: CIT-AE `main_scalar` configuration, inheriting the SZ-PAB configuration and enabling 8-frame AU windows.
-
-Example full training run:
-
-```shell
-python -u train.py \
-  -s data/<subject> \
-  --model_path output/cit_ae/<subject> \
-  --configs arguments/cit_ae_64_dim_1.py \
-  --port 6026
+```bash
+cp examples/MEAD_long_new/clip_boundaries.json data/MEAD_long_new/clip_boundaries.json
 ```
 
-The CIT-AE configuration currently contains the reference JAANet checkpoint and clip-manifest paths used by the research setup. Update those paths for your machine and verify the clip manifest matches the AU frame indexing before training. The 8-frame window uses four preceding and three following frames, so it requires lookahead and is not zero-latency causal inference.
+A manifest has `total_frames` and a `clips` list with inclusive `start_frame`/`end_frame` values. Clip ranges must cover every AU row without gaps or overlaps. For a different sequence, provide its real clip boundaries. Train and validation windows are built separately.
 
-To run a baseline without CIT-AE, use the corresponding base configuration and set `au_temporal_mode` to `legacy`. For reproducible experiments, keep the SZ-PAB version, training seed, data split, and training budget fixed while comparing `legacy`, `mean`, `filter`, and `shared` modes.
+### Render the held-out sequence
 
-Training checkpoints are written under `output/<experiment>/point_cloud/`. Deformation network parameters are saved in `deformation.pth`; SZ-PAB region definitions and CIT-AE architecture settings are saved beside the model checkpoint. Use a new output directory for each experiment.
-
-## Inference
-
-`render.py` is the inference entry point. The model directory should contain the requested iteration under `point_cloud/`.
-
-### Self-reconstruction or test split
-
-```shell
+```bash
 python render.py \
-  -s data/<subject> \
-  -m weights/<subject> \
-  --configs arguments/cit_ae_64_dim_1.py \
+  -s "$EMOZONE_ROOT/data/MEAD_long_new" \
+  --model_path "$EMOZONE_ROOT/weights/MEAD_long_new" \
+  --configs arguments/cit_ae_64_dim_1_render.py \
   --iteration 10000 \
-  --batch 8 \
+  --batch 32 \
   --skip_train
 ```
 
-Rendered videos and attention visualizations are written below the model directory, for example `weights/<subject>/test/ours_10000/`.
+This renders the validation split (551 frames for the example). Outputs are written to `weights/MEAD_long_new/test/ours_10000/`, including the rendered video and diagnostic attention videos. `--skip_train --skip_test` is intended for custom driving and produces no split video without `--custom_aud`.
 
-### Custom audio and AU control
+### Drive with custom audio and AU values
 
-Place the custom WAV, its frame-aligned DeepSpeech feature array, and the AU CSV in the processed subject directory. The audio feature array must have shape `[N,16,29]`. The CSV must contain `AU01_r`, `AU02_r`, `AU04_r`, `AU06_r`, `AU09_r`, and `AU45_r`; AU values may use OpenFace `[0,5]` or normalized `[0,1]` units.
+Prepare a WAV, its aligned DeepSpeech feature array of shape `[N,16,29]`, and an AU CSV. Use the same frame rate as preprocessing (the renderer exports 25 FPS). CSV columns are `AU01_r`, `AU02_r`, `AU04_r`, `AU06_r`, `AU09_r`, and `AU45_r`. The five expression controls support OpenFace `[0,5]` or normalized `[0,1]` input. Supply OpenFace `[0,5]` units for AU45 blinking. Keep AU values, audio features, and rendered frames aligned.
 
-```shell
+With the files under `data/may/`, use absolute paths because the loader otherwise resolves custom paths relative to the subject directory:
+
+```bash
 python render.py \
-  -s data/<subject> \
-  -m weights/<subject> \
-  --configs arguments/cit_ae_64_dim_1.py \
+  -s "$EMOZONE_ROOT/data/MEAD_long_new" \
+  --model_path "$EMOZONE_ROOT/weights/MEAD_long_new" \
+  --configs arguments/cit_ae_64_dim_1_render.py \
   --iteration 10000 \
-  --batch 8 \
-  --custom_aud custom_aud.npy \
-  --custom_wav custom_aud.wav \
-  --custom_au custom_au.csv \
-  --skip_train \
-  --skip_test
+  --batch 32 \
+  --custom_aud "$EMOZONE_ROOT/data/may/aud.npy" \
+  --custom_wav "$EMOZONE_ROOT/data/may/aud.wav" \
+  --custom_au "$EMOZONE_ROOT/data/may/au.csv" \
+  --skip_train --skip_test
 ```
 
-For CIT-AE custom rendering, the AU CSV must have exactly one row per rendered audio frame. Set `custom_au_clip_manifest` to a valid manifest describing the custom trajectory, or explicitly enable single-clip mode after confirming the trajectory is one continuous clip. The validation camera path may cycle, but the custom AU timeline must not cycle with it.
+**Current duration limit:** the custom path uses `transforms_val.json` as its camera sequence. For this example it renders 551 frames (22.04 seconds at 25 FPS). A longer custom AU CSV is truncated to the first 551 rows; a shorter CSV is rejected by CIT-AE. It does not automatically render all 6,073 rows of a longer CSV or loop the camera path. Prepare the custom inputs for the 551-frame interval. Outputs are under `weights/MEAD_long_new/custom/ours_10000/`.
 
-The legacy inference path can use `arguments/64_dim_1_transformer.py`. Always use a configuration whose SZ-PAB and CIT-AE architecture settings match the checkpoint.
+The render configuration explicitly sets `au_allow_single_clip=True` for a continuous custom trajectory. For concatenated clips, set `custom_au_clip_manifest` in that configuration to a manifest covering the **551 retained AU rows**. The source data uses its own `au_clip_manifest`. Configuration values are merged after command-line parsing, so a configuration can overwrite a CLI flag. Check the printed Namespace to confirm the effective values.
 
-## Repository layout
+The render configuration uses `data/MEAD_long_new/clip_boundaries.json` relative to the repository root. Update this path in the configuration if you put the subject elsewhere. JAANet preprocessing remains disabled for the CSV-based commands above.
 
-```text
-arguments/             model and experiment configurations
-gaussian_renderer/     differentiable 3DGS rendering
-scene/                 data loading, deformation, SZ-PAB, CIT-AE
-submodules/            CUDA rasterizer and nearest-neighbor kernels
-utils/                 AU windowing and training utilities
-examples/              AU-control input template
-media/                 paper figures and supplementary demo
-train.py               training entry point
-render.py              inference entry point
-requirements.txt       Python dependencies
+## Training
+
+For a new combined SZ-PAB + CIT-AE experiment, use `arguments/mead_long_new_example.py`, which inherits the model architecture and supplies portable example paths. Install additional training dependencies:
+
+```bash
+pip install -r requirements-train.txt
+git clone https://github.com/ZhiwenShao/PyTorch-JAANet.git PyTorch-JAANet
 ```
 
-## Acknowledgements
+Download the DISFA teacher checkpoints following the JAANet project instructions and put them in `PyTorch-JAANet/checkpoints/`. These teacher weights are separate from the released talking-head model. Update `jaanet_checkpoints_dir` if necessary. The example enables AU teacher loss, SZ-PAB, the regional attention constraint, and shared CIT-AE. Start a separate output directory:
 
-We thank the authors of GaussianTalker, 3D Gaussian Splatting, and the public datasets and tools used in this work, including MEAD and OpenFace.
+```bash
+python train.py \
+  -s "$EMOZONE_ROOT/data/MEAD_long_new" \
+  --model_path "$EMOZONE_ROOT/output/MEAD_long_new_new_run" \
+  --configs arguments/mead_long_new_example.py \
+  --port 6026
+```
+
+The reference budget is 7,999 coarse iterations followed by 10,000 fine iterations; the released snapshot is fine iteration 10,000. Training is stochastic and a new run is not guaranteed to reproduce the released tensors. `chkpnt10000.pth` includes training state; rendering uses the separate saved inference files described above.
 
 ## Citation
 
@@ -151,3 +177,5 @@ We thank the authors of GaussianTalker, 3D Gaussian Splatting, and the public da
   doi       = {10.1145/3767308.3835650}
 }
 ```
+
+We thank GaussianTalker, 3D Gaussian Splatting, MEAD, OpenFace, and JAANet for their public research resources.

@@ -21,3 +21,25 @@ submodules/**/*.pyd
 
 # Local model checkpoints are distributed separately.
 weights/
+
+# Version only the published MEAD_long_new snapshot; keep other weights and render outputs local.
+!weights/
+weights/*
+!weights/MEAD_long_new/
+weights/MEAD_long_new/*
+!weights/MEAD_long_new/cfg_args
+!weights/MEAD_long_new/chkpnt10000.pth
+!weights/MEAD_long_new/README.md
+!weights/MEAD_long_new/SHA256SUMS
+!weights/MEAD_long_new/point_cloud/
+weights/MEAD_long_new/point_cloud/*
+!weights/MEAD_long_new/point_cloud/iteration_10000/
+!weights/MEAD_long_new/point_cloud/iteration_10000/point_cloud.ply
+!weights/MEAD_long_new/point_cloud/iteration_10000/deformation.pth
+!weights/MEAD_long_new/point_cloud/iteration_10000/deformation_table.pth
+!weights/MEAD_long_new/point_cloud/iteration_10000/deformation_accum.pth
+!weights/MEAD_long_new/point_cloud/iteration_10000/sz_regions.pt
+!weights/MEAD_long_new/point_cloud/iteration_10000/au_temporal_config.json
+
+# Local dataset symlinks are also private.
+/data

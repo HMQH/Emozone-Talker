@@ -73,6 +73,8 @@ class GaussianModel:
         self.setup_functions()
         
     def capture(self):
+        # 网络 state_dict 包括 SZ-PAB 偏置和已创建的 CIT-AE 参数；固定 ROI 另由 Scene 保存。
+        # 返回顺序必须与 restore 完全一致，优化器状态用于恢复 Adam 动量与步数。
         return (
             self.active_sh_degree,
             self._xyz,
@@ -93,8 +95,8 @@ class GaussianModel:
     def restore(self, model_args, training_args):
         (self.active_sh_degree, 
         self._xyz, 
+        deformation_state_dict,
         self._deformation_table,
-        self._deformation,
         self._features_dc, 
         self._features_rest,
         self._scaling, 
@@ -105,6 +107,9 @@ class GaussianModel:
         denom,
         opt_dict, 
         self.spatial_lr_scale) = model_args
+        # 将 state_dict 写入已有网络后再重建优化器，保留子模块及可学习参数的正确引用。
+        # 不能把保存的字典/张量直接赋给 self._deformation，否则网络方法和参数关联会丢失。
+        self._deformation.load_state_dict(deformation_state_dict)
         self.training_setup(training_args)
         self.xyz_gradient_accum = xyz_gradient_accum
         self.denom = denom
@@ -194,6 +199,21 @@ class GaussianModel:
             train_l.append({'params': [self._rotation], 'lr': training_args.rotation_lr, "name": "rotation"})
             
         self.optimizer = torch.optim.Adam(train_l, lr=0.0, eps=1e-15)
+        dn = self._deformation.deformation_net
+        optimizer_params = {id(p) for group in self.optimizer.param_groups for p in group['params']}
+        # 开启模块后必须进入优化器，避免有前向计算却没有更新对应权重。
+        modules = []
+        if dn.au_temporal is not None:
+            modules.append(('CIT-AE', dn.au_temporal))
+        if getattr(dn.args, 'use_sz_pab', False):
+            modules.extend(('SZ-PAB layer %d' % i, layer.region_bias)
+                           for i, layer in enumerate(dn.transformer.layers))
+        for name, module in modules:
+            params = list(module.parameters())
+            if any(not p.requires_grad or id(p) not in optimizer_params for p in params):
+                raise RuntimeError('%s is enabled but its parameters are not trainable in the optimizer' % name)
+            print('[Training modules] %s: %d trainable parameters in optimizer' %
+                  (name, sum(p.numel() for p in params)), flush=True)
         self.xyz_scheduler_args = get_expon_lr_func(lr_init=training_args.position_lr_init*self.spatial_lr_scale,
                                                     lr_final=training_args.position_lr_final*self.spatial_lr_scale,
                                                     lr_delay_mult=training_args.position_lr_delay_mult,
@@ -251,6 +271,7 @@ class GaussianModel:
         weight_dict = torch.load(os.path.join(path,"deformation.pth"),map_location="cuda")
         dn = self._deformation.deformation_net
         config_path = os.path.join(path, 'au_temporal_config.json')
+        # 显式核对 CIT-AE 的架构名、模式与窗口；其余网络尺寸由下方权重形状校验约束。
         if os.path.exists(config_path):
             with open(config_path, encoding='utf-8') as handle:
                 temporal_config = json.load(handle)
@@ -260,17 +281,37 @@ class GaussianModel:
                     temporal_config.get('mode') != expected_mode or
                     int(temporal_config.get('window', -1)) != expected_window):
                 raise RuntimeError('CIT-AE checkpoint configuration does not match current model')
+        # 该标记只说明磁盘权重包含偏置参数，用于 Scene 判定是否必须有配套的区域定义。
+        # 参数存在不等于训练时 use_sz_pab 一定为 True，因为偏置表始终注册在 Transformer 中。
         dn.sz_checkpoint_has_bias = any(k.endswith('.region_bias.table') for k in weight_dict)
         target = self._deformation.state_dict()
         missing, unexpected = set(target) - set(weight_dict), set(weight_dict) - set(target)
         allowed = {k for k in target if k.endswith('.region_bias.table') or
                    '.au_temporal.' in k}
+        # 旧模型只能缺少这里列出的新增参数；未知键或旧主干缺失都视为结构不兼容。
         if unexpected or missing - allowed:
             raise RuntimeError('Checkpoint mismatch: missing=%s unexpected=%s' %
                                (sorted(missing), sorted(unexpected)))
+        missing_temporal = {k for k in missing if '.au_temporal.' in k}
+        if missing_temporal:
+            temporal_keys = {k for k in target if '.au_temporal.' in k}
+            if missing_temporal != temporal_keys:
+                raise RuntimeError('Incomplete CIT-AE checkpoint: missing=%s' %
+                                   sorted(missing_temporal))
+            if getattr(dn.args, 'only_infer', False):
+                raise RuntimeError(
+                    'Checkpoint has no CIT-AE temporal encoder weights, but '
+                    'au_temporal_mode=%r was requested. Render this legacy '
+                    'checkpoint with --configs arguments/sz_pab_64_dim_1_render.py '
+                    '(au_temporal_mode=legacy), or select a checkpoint trained '
+                    'with CIT-AE. Missing weights must not be randomly initialized '
+                    'for inference.' % getattr(dn.args, 'au_temporal_mode', 'legacy'))
         if missing:
+            # 当前实现要求 missing 恰好等于 allowed 全集，才允许保留新增模块的初始化值。
+            # 如果只缺 CIT-AE、却已有 SZ-PAB 参数，仍会报部分缺失；不是任意缺项都兼容。
             if missing != allowed:
-                raise RuntimeError('Partially missing SZ-PAB parameters')
+                raise RuntimeError('Partially missing optional module parameters: missing=%s' %
+                                   sorted(missing))
             self._deformation.load_state_dict(weight_dict, strict=False)
         else:
             self._deformation.load_state_dict(weight_dict, strict=True)
@@ -284,6 +325,7 @@ class GaussianModel:
         self.max_radii2D = torch.zeros((self.get_xyz.shape[0]), device="cuda")
         
     def save_deformation(self, path):
+        # 可学习模块随 deformation.pth 一起保存；固定 ROI 与时序协议由 Scene.save 配套写出。
         torch.save(self._deformation.state_dict(),os.path.join(path, "deformation.pth"))
         torch.save(self._deformation_table,os.path.join(path, "deformation_table.pth"))
         torch.save(self._deformation_accum,os.path.join(path, "deformation_accum.pth"))

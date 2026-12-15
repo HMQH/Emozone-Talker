@@ -1,0 +1,4 @@
+-r requirements.txt
+lpips==0.1.4
+wandb==0.23.1
+python_speech_features==0.6

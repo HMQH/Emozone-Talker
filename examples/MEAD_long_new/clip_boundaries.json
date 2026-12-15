@@ -1,0 +1,12 @@
+{
+  "video_path": "data/MEAD_long_new/MEAD_long_new.mp4",
+  "total_frames": 6060,
+  "clips": [
+    {
+      "clip_index": 0,
+      "start_frame": 0,
+      "end_frame": 6059,
+      "total_frames": 6060
+    }
+  ]
+}

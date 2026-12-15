@@ -1,0 +1,18 @@
+{
+  "architecture": "main_scalar",
+  "mode": "shared",
+  "window": 8,
+  "channels": [
+    "AU1",
+    "AU2",
+    "AU4",
+    "AU6",
+    "AU9"
+  ],
+  "center_index": 4,
+  "padding": "replicate",
+  "hidden": 128,
+  "shared_dim": 64,
+  "token_layout": "audio=0,blink=1,AU=2:7,camera=7,null=8",
+  "unit": "[0,1]"
+}

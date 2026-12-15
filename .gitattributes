@@ -1,0 +1,4 @@
+weights/MEAD_long_new/*.pth filter=lfs diff=lfs merge=lfs -text
+weights/MEAD_long_new/point_cloud/iteration_10000/*.pth filter=lfs diff=lfs merge=lfs -text
+weights/MEAD_long_new/point_cloud/iteration_10000/*.ply filter=lfs diff=lfs merge=lfs -text
+weights/MEAD_long_new/point_cloud/iteration_10000/*.pt filter=lfs diff=lfs merge=lfs -text
