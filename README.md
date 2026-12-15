@@ -31,8 +31,9 @@ Run commands from the repository root. The reference environment is Python 3.8, 
 
 ```bash
 git lfs install
-git clone --branch cit-ae-sz-pab-update https://github.com/HMQH/Emozone-Talker.git
+GIT_LFS_SKIP_SMUDGE=1 git clone --branch cit-ae-sz-pab-update https://github.com/HMQH/Emozone-Talker.git
 cd Emozone-Talker
+git config --local lfs.url https://github.com/HMQH/Emozone-Talker.git/info/lfs
 git lfs pull
 conda create -n emozone python=3.8 -y
 conda activate emozone
