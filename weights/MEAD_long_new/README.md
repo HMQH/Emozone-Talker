@@ -1,6 +1,6 @@
 # MEAD_long_new — SZ-PAB + CIT-AE, fine iteration 10,000
 
-See the [repository README](../../README.md#released-example-mead_long_new-iteration-10000) for data requirements and rendering commands.
+See the [repository README](../../README.md#pretrained-model) for downloads, data requirements, and rendering commands. This model was trained on the [MEAD_long_new source video](../../media/MEAD_long_new.mp4), using frames 0–5,508 for training and 5,509–6,059 for validation.
 
 The snapshot is subject-specific. `render.py` loads the complete `point_cloud/iteration_10000/` directory. `chkpnt10000.pth` is the full training checkpoint. CIT-AE uses the `main_scalar`/`shared` encoder with an eight-frame window. `sz_regions.pt` supplies its canonical SZ-PAB regions.
 
